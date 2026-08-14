@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A field guide to GPU kernel limiters: SIMD, VGPR/SGPR, LDS, occupancy, divergence, bank conflicts, coalescing and the roofline.">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="Kernel tuning — a field guide to GPU limiters">
+<meta property="og:description" content="One instruction, thirty-two lanes. Occupancy, register pressure, LDS and the trades between them.">
+<meta property="og:type" content="article">
+<title>Kernel tuning — a field guide to GPU limiters</title>
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+:root{
+  --bg:#0B0E14;
+  --panel:#141922;
+  --panel-2:#1A202B;
+  --rule:#28313F;
+  --rule-soft:#1E2632;
+  --ink:#E4E9F1;
+  --muted:#8896AB;
+  --dim:#5B687D;
+
+  /* channel colours — one hue per hardware resource, used consistently everywhere */
+  --valu:#F2A33C;   /* vector ALU / VGPR  */
+  --vmem:#57C6E0;   /* global memory      */
+  --lds:#E06FA8;    /* LDS / shared       */
+  --scalar:#9B8CF0; /* scalar unit / SGPR */
+  --warn:#FF6B57;   /* hazard             */
+
+  --display:"Archivo","Helvetica Neue",Arial,sans-serif;
+  --body:"IBM Plex Sans",system-ui,-apple-system,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+
+  --maxw:1180px;
+}
+
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font-family:var(--body);font-size:16px;line-height:1.62;
+  -webkit-font-smoothing:antialiased;
+  background-image:
+    linear-gradient(var(--rule-soft) 1px,transparent 1px),
+    linear-gradient(90deg,var(--rule-soft) 1px,transparent 1px);
+  background-size:64px 64px,64px 64px;
+  background-position:-1px -1px;
+}
+.wrap{max-width:var(--maxw);margin:0 auto;padding:0 24px}
+
+/* ---------- type ---------- */
+h1,h2,h3,.eyebrow,.tag,.railnum{font-family:var(--display)}
+h1{
+  font-size:clamp(2.6rem,7vw,5.2rem);line-height:0.94;margin:0 0 18px;
+  font-weight:700;font-variation-settings:'wdth' 115;letter-spacing:-0.02em;
+}
+h2{
+  font-size:clamp(1.5rem,3vw,2.1rem);line-height:1.08;margin:0;
+  font-weight:700;font-variation-settings:'wdth' 112;letter-spacing:-0.01em;
+}
+h3{font-size:1.12rem;margin:0 0 8px;font-weight:600;font-variation-settings:'wdth' 105;letter-spacing:0}
+p{margin:0 0 14px}
+a{color:var(--vmem)}
+code,.mono{font-family:var(--mono);font-size:0.88em}
+code{background:var(--panel-2);border:1px solid var(--rule-soft);border-radius:3px;padding:1px 5px;color:#C9D4E4}
+.eyebrow{
+  font-size:0.7rem;text-transform:uppercase;letter-spacing:0.22em;
+  color:var(--dim);font-weight:600;font-variation-settings:'wdth' 100;
+}
+.lede{font-size:1.06rem;color:var(--muted);max-width:62ch}
+strong{color:#fff;font-weight:600}
+
+/* ---------- masthead ---------- */
+.masthead{
+  position:sticky;top:0;z-index:50;background:rgba(11,14,20,0.88);
+  backdrop-filter:blur(10px);border-bottom:1px solid var(--rule);
+}
+.masthead .wrap{display:flex;align-items:center;gap:22px;height:52px}
+.brand{font-family:var(--mono);font-size:0.78rem;letter-spacing:0.06em;color:var(--ink);white-space:nowrap}
+.brand b{color:var(--valu);font-weight:500}
+.navlinks{display:flex;gap:18px;margin-left:auto;overflow-x:auto;scrollbar-width:none}
+.navlinks::-webkit-scrollbar{display:none}
+.navlinks a{
+  font-family:var(--mono);font-size:0.72rem;letter-spacing:0.04em;
+  color:var(--muted);text-decoration:none;white-space:nowrap;padding:4px 0;
+  border-bottom:1px solid transparent;
+}
+.navlinks a:hover{color:var(--ink);border-bottom-color:var(--valu)}
+
+/* ---------- hero ---------- */
+.hero{padding:74px 0 56px;border-bottom:1px solid var(--rule)}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:48px;align-items:center}
+.hero h1 span{display:block;color:var(--valu)}
+.issue-card{
+  background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:18px 18px 16px;
+}
+.issue-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:14px}
+.issue-head .mono{font-size:0.74rem;color:var(--muted)}
+.lane-grid{display:grid;grid-template-columns:repeat(16,1fr);gap:3px}
+.lane{
+  aspect-ratio:1;border-radius:1px;background:#1F2733;border:1px solid #2A3441;
+  transition:background .16s linear,border-color .16s linear,box-shadow .16s linear;
+}
+.lane.on{background:var(--valu);border-color:var(--valu);box-shadow:0 0 8px rgba(242,163,60,.45)}
+.lane.off{background:#161C26;border-color:#232C38}
+.issue-foot{
+  display:flex;justify-content:space-between;gap:12px;margin-top:14px;
+  font-family:var(--mono);font-size:0.72rem;color:var(--dim);
+}
+.issue-foot b{color:var(--valu);font-weight:500}
+.hero-note{font-family:var(--mono);font-size:0.74rem;color:var(--dim);margin-top:12px;line-height:1.6}
+
+/* ---------- sections ---------- */
+section{padding:64px 0;border-bottom:1px solid var(--rule)}
+.sechead{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:48px;align-items:end;margin-bottom:40px}
+
+/* plates: left rail = diagnostic, right = content */
+.plate{
+  display:grid;grid-template-columns:210px minmax(0,1fr);gap:32px;
+  padding:28px 0;border-top:1px solid var(--rule-soft);
+}
+.plate:first-of-type{border-top:1px solid var(--rule)}
+.rail{position:sticky;top:76px;align-self:start}
+.tag{
+  display:inline-block;font-size:0.63rem;text-transform:uppercase;letter-spacing:0.16em;
+  padding:3px 8px;border-radius:2px;font-weight:600;margin-bottom:10px;
+}
+.tag.limiter{color:#0B0E14;background:var(--valu)}
+.tag.hazard{color:#0B0E14;background:var(--warn)}
+.tag.technique{color:#0B0E14;background:var(--vmem)}
+.tag.unit{color:#0B0E14;background:var(--scalar)}
+.rail .what{font-family:var(--mono);font-size:0.72rem;color:var(--muted);line-height:1.55}
+.rail .what b{display:block;color:var(--dim);font-weight:500;text-transform:uppercase;letter-spacing:0.1em;font-size:0.63rem;margin-bottom:2px}
+.rail .what + .what{margin-top:12px}
+.body p:last-child{margin-bottom:0}
+.body ul{margin:0 0 14px;padding-left:18px}
+.body li{margin-bottom:6px}
+
+figure{margin:0 0 18px}
+figure svg{display:block;width:100%;height:auto;background:var(--panel);border:1px solid var(--rule);border-radius:2px}
+figcaption{font-family:var(--mono);font-size:0.72rem;color:var(--dim);margin-top:8px;line-height:1.55}
+
+/* svg text defaults */
+.svg-label{font-family:"IBM Plex Mono",monospace;font-size:11px;fill:#8896AB}
+.svg-label.hi{fill:#E4E9F1}
+.svg-title{font-family:"IBM Plex Mono",monospace;font-size:11.5px;fill:#E4E9F1;letter-spacing:0.06em}
+.svg-small{font-family:"IBM Plex Mono",monospace;font-size:9.5px;fill:#5B687D}
+
+/* ---------- occupancy calculator ---------- */
+.calc{display:grid;grid-template-columns:320px minmax(0,1fr);gap:36px;align-items:start}
+.controls{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:22px}
+.ctl{margin-bottom:22px}
+.ctl:last-child{margin-bottom:0}
+.ctl label{display:flex;justify-content:space-between;align-items:baseline;font-family:var(--mono);font-size:0.76rem;color:var(--muted);margin-bottom:9px}
+.ctl label b{font-size:0.95rem;color:var(--ink);font-weight:500}
+input[type=range]{width:100%;-webkit-appearance:none;appearance:none;background:transparent;height:20px;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:2px;background:var(--rule);border-radius:2px}
+input[type=range]::-moz-range-track{height:2px;background:var(--rule);border-radius:2px}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--ink);
+  border:none;margin-top:-6px;cursor:grab;
+}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--ink);border:none;cursor:grab}
+input[type=range]:focus-visible{outline:2px solid var(--valu);outline-offset:4px}
+
+.readout{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:22px}
+.occ-top{display:flex;align-items:flex-end;gap:26px;flex-wrap:wrap;margin-bottom:22px}
+.occ-num{font-family:var(--display);font-size:3.4rem;line-height:0.9;font-weight:700;font-variation-settings:'wdth' 118;color:var(--valu)}
+.occ-num small{display:block;font-family:var(--mono);font-size:0.7rem;font-weight:400;color:var(--muted);letter-spacing:0.1em;margin-top:8px;text-transform:uppercase}
+.simd-cols{display:flex;gap:8px}
+.simd-col{display:flex;flex-direction:column-reverse;gap:2px}
+.wslot{width:22px;height:9px;background:#1B222D;border:1px solid #262F3C;border-radius:1px;transition:background .18s}
+.wslot.filled{background:var(--valu);border-color:var(--valu)}
+.simd-cap{font-family:var(--mono);font-size:0.62rem;color:var(--dim);text-align:center;margin-top:6px}
+
+.limits{border-top:1px solid var(--rule-soft);padding-top:16px}
+.limitrow{display:grid;grid-template-columns:132px 1fr 42px;gap:12px;align-items:center;margin-bottom:9px;font-family:var(--mono);font-size:0.74rem}
+.limitrow .lname{color:var(--muted)}
+.bar{height:7px;background:#1B222D;border-radius:1px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--dim);transition:width .2s}
+.limitrow.binding .lname{color:var(--ink)}
+.limitrow.binding .bar i{background:var(--warn)}
+.limitrow .lval{text-align:right;color:var(--muted)}
+.limitrow.binding .lval{color:var(--warn)}
+.verdict{
+  margin-top:16px;padding:12px 14px;border-radius:2px;font-family:var(--mono);font-size:0.76rem;
+  line-height:1.6;background:var(--panel-2);border-left:2px solid var(--valu);color:var(--muted);
+}
+.verdict b{color:var(--ink);font-weight:500}
+.verdict.spill{border-left-color:var(--warn)}
+
+/* ---------- table ---------- */
+.tablewrap{overflow-x:auto;border:1px solid var(--rule);border-radius:2px;background:var(--panel)}
+table{border-collapse:collapse;width:100%;min-width:640px;font-size:0.88rem}
+th,td{text-align:left;padding:11px 16px;border-bottom:1px solid var(--rule-soft)}
+th{
+  font-family:var(--mono);font-size:0.68rem;text-transform:uppercase;letter-spacing:0.14em;
+  color:var(--dim);font-weight:500;background:var(--panel-2);
+}
+tr:last-child td{border-bottom:none}
+td.m{font-family:var(--mono);font-size:0.82rem;color:#C9D4E4}
+td.n{color:var(--muted)}
+
+/* ---------- footer ---------- */
+footer{padding:52px 0 70px}
+.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:20px;margin-top:26px}
+.tool{background:var(--panel);border:1px solid var(--rule);border-radius:2px;padding:16px}
+.tool h3{font-size:0.82rem;font-family:var(--mono);font-weight:500;color:var(--valu);letter-spacing:0.04em;margin-bottom:8px}
+.tool p{font-size:0.84rem;color:var(--muted);margin:0}
+.colophon{margin-top:40px;font-family:var(--mono);font-size:0.72rem;color:var(--dim);line-height:1.7}
+
+/* ---------- motion ---------- */
+.reveal{opacity:0;transform:translateY(14px);transition:opacity .5s ease,transform .5s ease}
+.reveal.in{opacity:1;transform:none}
+
+@media (max-width:960px){
+  .hero-grid,.sechead,.calc{grid-template-columns:1fr;gap:28px}
+  .plate{grid-template-columns:1fr;gap:16px}
+  .rail{position:static}
+  .rail .what{display:inline-block;margin-right:22px}
+  .rail .what + .what{margin-top:0}
+}
+@media (max-width:560px){
+  body{background-size:40px 40px,40px 40px}
+  .wrap{padding:0 18px}
+  section{padding:44px 0}
+  .occ-num{font-size:2.6rem}
+  .wslot{width:16px}
+}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+  html{scroll-behavior:auto}
+  .reveal{opacity:1;transform:none}
+}
+</style>
+</head>
+<body>
+
+<div class="masthead">
+  <div class="wrap">
+    <div class="brand"><b>//</b> kernel tuning field guide</div>
+    <nav class="navlinks">
+      <a href="#machine">the machine</a>
+      <a href="#occupancy">occupancy</a>
+      <a href="#hazards">hazards</a>
+      <a href="#techniques">techniques</a>
+      <a href="#roofline">where to spend</a>
+      <a href="#glossary">glossary</a>
+    </nav>
+  </div>
+</div>
+
+<div class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="eyebrow">RDNA / CDNA · gfx11 mental model</div>
+      <h1>One instruction.<span>Thirty-two lanes.</span></h1>
+      <p class="lede">Everything below follows from that. Registers are per-lane, the scalar unit is per-wave, control flow is a bitmask, and every tuning decision is a fight over the same square millimetre of on-chip storage.</p>
+    </div>
+
+    <div>
+      <div class="issue-card">
+        <div class="issue-head">
+          <div class="mono" id="hero-instr">v_fma_f32 v8, v2, v3, v8</div>
+          <div class="mono">SIMD32</div>
+        </div>
+        <div class="lane-grid" id="lane-grid" aria-hidden="true"></div>
+        <div class="issue-foot">
+          <span>EXEC <b id="hero-exec">0xFFFFFFFF</b></span>
+          <span id="hero-active">32/32 lanes active</span>
+        </div>
+      </div>
+      <p class="hero-note">A wave is 32 work-items issued together. Lanes switched off by the EXEC mask still consume the slot — they just discard the result.</p>
+    </div>
+  </div>
+</div>
+
+<main>
+
+<!-- ============ THE MACHINE ============ -->
+<section id="machine">
+  <div class="wrap">
+    <div class="sechead reveal">
+      <div>
+        <div class="eyebrow">Part one</div>
+        <h2>The machine you are actually programming</h2>
+      </div>
+      <p class="lede">Four storage classes, one execution unit. Learn where a value lives and most performance questions answer themselves.</p>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag unit">Execution unit</span>
+        <div class="what"><b>Is</b>SIMD32 · 2 per CU · 4 per WGP</div>
+        <div class="what"><b>Holds</b>up to 16 resident waves</div>
+      </div>
+      <div class="body">
+        <h3>SIMD, wave, CU, WGP</h3>
+        <figure>
+          <svg viewBox="0 0 720 210" role="img" aria-label="Hierarchy diagram: work-items form a wave, waves occupy a SIMD32, two SIMDs form a CU, two CUs form a WGP sharing LDS">
+            <text x="16" y="20" class="svg-title">WGP — workgroup processor</text>
+            <rect x="14" y="30" width="692" height="162" fill="none" stroke="#28313F" stroke-width="1"/>
+
+            <!-- CU 0 -->
+            <rect x="28" y="44" width="326" height="98" fill="#1A202B" stroke="#28313F"/>
+            <text x="40" y="62" class="svg-label hi">CU 0</text>
+            <g>
+              <rect x="40" y="72" width="146" height="56" fill="#141922" stroke="#3A4657"/>
+              <text x="50" y="88" class="svg-label hi">SIMD32</text>
+              <text x="50" y="104" class="svg-small">VGPR file · 16 wave slots</text>
+              <g fill="#F2A33C">
+                <rect x="50" y="112" width="8" height="8"/><rect x="62" y="112" width="8" height="8"/>
+                <rect x="74" y="112" width="8" height="8"/><rect x="86" y="112" width="8" height="8"/>
+              </g>
+              <g fill="#232C38"><rect x="98" y="112" width="8" height="8"/><rect x="110" y="112" width="8" height="8"/><rect x="122" y="112" width="8" height="8"/><rect x="134" y="112" width="8" height="8"/><rect x="146" y="112" width="8" height="8"/><rect x="158" y="112" width="8" height="8"/></g>
+            </g>
+            <g>
+              <rect x="200" y="72" width="146" height="56" fill="#141922" stroke="#3A4657"/>
+              <text x="210" y="88" class="svg-label hi">SIMD32</text>
+              <text x="210" y="104" class="svg-small">VGPR file · 16 wave slots</text>
+              <g fill="#F2A33C"><rect x="210" y="112" width="8" height="8"/><rect x="222" y="112" width="8" height="8"/><rect x="234" y="112" width="8" height="8"/></g>
+              <g fill="#232C38"><rect x="246" y="112" width="8" height="8"/><rect x="258" y="112" width="8" height="8"/><rect x="270" y="112" width="8" height="8"/><rect x="282" y="112" width="8" height="8"/><rect x="294" y="112" width="8" height="8"/><rect x="306" y="112" width="8" height="8"/><rect x="318" y="112" width="8" height="8"/></g>
+            </g>
+
+            <!-- CU 1 -->
+            <rect x="366" y="44" width="326" height="98" fill="#1A202B" stroke="#28313F"/>
+            <text x="378" y="62" class="svg-label hi">CU 1</text>
+            <rect x="378" y="72" width="146" height="56" fill="#141922" stroke="#3A4657"/>
+            <text x="388" y="88" class="svg-label hi">SIMD32</text>
+            <text x="388" y="104" class="svg-small">VGPR file · 16 wave slots</text>
+            <rect x="538" y="72" width="146" height="56" fill="#141922" stroke="#3A4657"/>
+            <text x="548" y="88" class="svg-label hi">SIMD32</text>
+            <text x="548" y="104" class="svg-small">VGPR file · 16 wave slots</text>
+
+            <!-- LDS bar -->
+            <rect x="28" y="154" width="664" height="26" fill="#2A1926" stroke="#E06FA8"/>
+            <text x="40" y="171" class="svg-label" fill="#E06FA8">LDS 128 KB — shared by the whole WGP · max 64 KB addressable per workgroup</text>
+          </svg>
+          <figcaption>Filled amber cells = resident waves. Empty = wave slots you paid silicon for and did not use.</figcaption>
+        </figure>
+        <p>A <strong>wave</strong> is the scheduling unit: 32 work-items advancing in lockstep on one SIMD. <strong>wave64</strong> still exists and runs as two passes over the same SIMD32 — fewer, fatter waves, coarser granularity. The compiler picks per kernel; <code>-mwavefrontsize64</code> forces it.</p>
+        <p>GCN and CDNA are shaped differently — SIMD16 × 4 per CU, wave64 issued over four cycles — so GCN-era tuning notes about wave sizing and SGPR budgets do not transfer cleanly to RDNA.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag limiter">Limiter</span>
+        <div class="what"><b>Budget</b>~1536 VGPRs per SIMD (wave32)</div>
+        <div class="what"><b>Ceiling</b>256 per wave</div>
+        <div class="what"><b>Read it</b>-Rpass-analysis=kernel-resource-usage</div>
+      </div>
+      <div class="body">
+        <h3>VGPR — per-lane registers</h3>
+        <figure>
+          <svg viewBox="0 0 720 150" role="img" aria-label="A VGPR spans 32 lanes of 32 bits each; an SGPR is a single 32-bit value shared by the whole wave">
+            <text x="16" y="22" class="svg-title">v0 — one register, thirty-two values</text>
+            <g fill="#F2A33C" stroke="#0B0E14" stroke-width="1">
+              <rect x="16" y="32" width="20" height="26"/><rect x="38" y="32" width="20" height="26"/><rect x="60" y="32" width="20" height="26"/><rect x="82" y="32" width="20" height="26"/>
+              <rect x="104" y="32" width="20" height="26"/><rect x="126" y="32" width="20" height="26"/><rect x="148" y="32" width="20" height="26"/><rect x="170" y="32" width="20" height="26"/>
+              <rect x="192" y="32" width="20" height="26"/><rect x="214" y="32" width="20" height="26"/><rect x="236" y="32" width="20" height="26"/><rect x="258" y="32" width="20" height="26"/>
+              <rect x="280" y="32" width="20" height="26"/><rect x="302" y="32" width="20" height="26"/><rect x="324" y="32" width="20" height="26"/><rect x="346" y="32" width="20" height="26"/>
+              <rect x="368" y="32" width="20" height="26"/><rect x="390" y="32" width="20" height="26"/><rect x="412" y="32" width="20" height="26"/><rect x="434" y="32" width="20" height="26"/>
+              <rect x="456" y="32" width="20" height="26"/><rect x="478" y="32" width="20" height="26"/><rect x="500" y="32" width="20" height="26"/><rect x="522" y="32" width="20" height="26"/>
+              <rect x="544" y="32" width="20" height="26"/><rect x="566" y="32" width="20" height="26"/><rect x="588" y="32" width="20" height="26"/><rect x="610" y="32" width="20" height="26"/>
+              <rect x="632" y="32" width="20" height="26"/><rect x="654" y="32" width="20" height="26"/><rect x="676" y="32" width="20" height="26"/><rect x="698" y="32" width="20" height="26"/>
+            </g>
+            <text x="16" y="74" class="svg-small">lane 0</text>
+            <text x="672" y="74" class="svg-small">lane 31</text>
+
+            <text x="16" y="106" class="svg-title">s0 — one register, one value</text>
+            <rect x="16" y="116" width="20" height="26" fill="#9B8CF0" stroke="#0B0E14"/>
+            <text x="48" y="133" class="svg-label">broadcast to the whole wave · lives in the scalar file · executes on the scalar ALU in parallel with the VALU</text>
+          </svg>
+          <figcaption>Same instruction encoding width, 32× the storage. This asymmetry is the whole reason uniformity analysis matters.</figcaption>
+        </figure>
+        <p>VGPRs hold anything that varies across the wave: indexed data, accumulators, computed addresses. They are allocated in blocks out of a fixed per-SIMD file, statically, at launch — so <strong>VGPRs per wave sets how many waves fit</strong>, and 65 registers can cost you the same as 72.</p>
+        <p>Run out and the compiler <strong>spills</strong> to scratch, which is backed by global memory. Usually worse than the occupancy loss it was avoiding — but not always, and the only way to know is to measure both.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag unit">Free throughput</span>
+        <div class="what"><b>Budget</b>fixed 128 per wave on gfx10+</div>
+        <div class="what"><b>Limits occupancy</b>no (it did on GCN)</div>
+        <div class="what"><b>Read it</b>count <code>s_</code> ops in the ISA dump</div>
+      </div>
+      <div class="body">
+        <h3>SGPR — the wave-uniform sidecar</h3>
+        <p>One 32-bit value per wave, on a separate ALU that runs alongside the VALU. Address arithmetic and loop bookkeeping that land here are effectively free. SGPRs carry:</p>
+        <ul>
+          <li>kernel arguments and the kernarg pointer</li>
+          <li>buffer and image descriptors — 128-bit, four aligned SGPRs, required by <code>s_buffer_load</code></li>
+          <li>loop counters and trip counts derived from uniform values</li>
+          <li><code>EXEC</code>, <code>VCC</code> and friends</li>
+          <li>scalar-cache loads via <code>s_load_dwordx4</code>, a path entirely separate from VMEM</li>
+        </ul>
+        <p>If the compiler cannot prove a value is uniform, it lands in a VGPR instead — burning register budget and VALU slots for a number that never varies. <code>__builtin_amdgcn_readfirstlane</code> is the escape hatch when you know and it does not.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag limiter">Limiter</span>
+        <div class="what"><b>Budget</b>128 KB per WGP / 64 KB per workgroup</div>
+        <div class="what"><b>Shape</b>32 banks × 4 bytes</div>
+        <div class="what"><b>Costs</b>a <code>s_barrier</code> per stage</div>
+      </div>
+      <div class="body">
+        <h3>LDS — the scratchpad you manage yourself</h3>
+        <p>CUDA calls it shared memory. It exists for two jobs: <strong>reuse</strong> (stage a tile once, read it many times, turning global traffic into on-chip traffic) and <strong>cross-lane exchange</strong> beyond what DPP, permute and swizzle give you inside a single wave.</p>
+        <p>It is banked, and that is where it bites — see below. Watch WGP versus CU mode too: in WGP mode two CUs share the 128 KB, so a greedy per-workgroup allocation quietly halves how many workgroups land.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ OCCUPANCY ============ -->
+<section id="occupancy">
+  <div class="wrap">
+    <div class="sechead reveal">
+      <div>
+        <div class="eyebrow">Part two · signature</div>
+        <h2>Occupancy is a minimum, not a goal</h2>
+      </div>
+      <p class="lede">Four independent limits compete for the same silicon. Only the smallest one matters — tuning the other three changes nothing. Move the sliders and watch which one binds.</p>
+    </div>
+
+    <div class="calc reveal">
+      <div class="controls">
+        <div class="ctl">
+          <label for="s-vgpr">VGPRs per wave <b id="v-vgpr">64</b></label>
+          <input id="s-vgpr" type="range" min="24" max="256" step="8" value="64">
+        </div>
+        <div class="ctl">
+          <label for="s-lds">LDS per workgroup <b id="v-lds">16 KB</b></label>
+          <input id="s-lds" type="range" min="0" max="64" step="2" value="16">
+        </div>
+        <div class="ctl">
+          <label for="s-wg">Workgroup size <b id="v-wg">256</b></label>
+          <input id="s-wg" type="range" min="64" max="1024" step="64" value="256">
+        </div>
+        <div class="limits">
+          <div class="limitrow" id="lim-vgpr"><span class="lname">VGPR file</span><span class="bar"><i></i></span><span class="lval">—</span></div>
+          <div class="limitrow" id="lim-lds"><span class="lname">LDS</span><span class="bar"><i></i></span><span class="lval">—</span></div>
+          <div class="limitrow" id="lim-wg"><span class="lname">Workgroup slots</span><span class="bar"><i></i></span><span class="lval">—</span></div>
+          <div class="limitrow" id="lim-hw"><span class="lname">Wave slots</span><span class="bar"><i></i></span><span class="lval">—</span></div>
+        </div>
+      </div>
+
+      <div class="readout">
+        <div class="occ-top">
+          <div class="occ-num"><span id="occ-val">8</span><small>waves per SIMD</small></div>
+          <div>
+            <div class="simd-cols" id="simd-cols" aria-hidden="true"></div>
+            <div class="simd-cap">4 × SIMD32 in one WGP</div>
+          </div>
+        </div>
+        <div class="verdict" id="verdict"></div>
+      </div>
+    </div>
+
+    <div class="plate reveal" style="margin-top:34px">
+      <div class="rail">
+        <span class="tag technique">Why it matters</span>
+        <div class="what"><b>Real goal</b>memory-level parallelism</div>
+        <div class="what"><b>Not</b>a high occupancy number</div>
+      </div>
+      <div class="body">
+        <h3>Latency hiding, and why low occupancy is often fine</h3>
+        <figure>
+          <svg viewBox="0 0 720 230" role="img" aria-label="Two timelines: eight waves each with one outstanding load, versus two waves each with four independent loads. Both keep the ALU busy.">
+            <text x="16" y="20" class="svg-title">8 waves × 1 outstanding load</text>
+            <g>
+              <rect x="16" y="30" width="42" height="12" fill="#F2A33C"/><rect x="58" y="30" width="120" height="12" fill="#1F2733" stroke="#57C6E0" stroke-dasharray="2 2"/>
+              <rect x="72" y="46" width="42" height="12" fill="#F2A33C"/><rect x="114" y="46" width="120" height="12" fill="#1F2733" stroke="#57C6E0" stroke-dasharray="2 2"/>
+              <rect x="128" y="62" width="42" height="12" fill="#F2A33C"/><rect x="170" y="62" width="120" height="12" fill="#1F2733" stroke="#57C6E0" stroke-dasharray="2 2"/>
+              <rect x="184" y="78" width="42" height="12" fill="#F2A33C"/><rect x="226" y="78" width="120" height="12" fill="#1F2733" stroke="#57C6E0" stroke-dasharray="2 2"/>
+              <rect x="240" y="94" width="42" height="12" fill="#F2A33C"/><rect x="282" y="94" width="120" height="12" fill="#1F2733" stroke="#57C6E0" stroke-dasharray="2 2"/>
+              <rect x="296" y="110" width="42" height="12" fill="#F2A33C"/><rect x="338" y="110" width="120" height="12" fill="#1F2733" stroke="#57C6E0" stroke-dasharray="2 2"/>
+            </g>
+            <text x="470" y="76" class="svg-label">VALU never idles — but each wave<tspan x="470" dy="14">gets only 1/8 of the register file</tspan></text>
+
+            <text x="16" y="160" class="svg-title">2 waves × 4 independent loads</text>
+            <g>
+              <rect x="16" y="170" width="42" height="12" fill="#F2A33C"/>
+              <rect x="58" y="170" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/><rect x="90" y="170" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/>
+              <rect x="122" y="170" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/><rect x="154" y="170" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/>
+              <rect x="186" y="170" width="42" height="12" fill="#F2A33C"/>
+              <rect x="70" y="186" width="42" height="12" fill="#F2A33C"/>
+              <rect x="112" y="186" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/><rect x="144" y="186" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/>
+              <rect x="176" y="186" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/><rect x="208" y="186" width="30" height="12" fill="#1F2733" stroke="#57C6E0"/>
+              <rect x="240" y="186" width="42" height="12" fill="#F2A33C"/>
+            </g>
+            <text x="470" y="180" class="svg-label">Same coverage from 4× the registers<tspan x="470" dy="14">per wave — room for bigger tiles</tspan></text>
+            <text x="16" y="216" class="svg-small">amber = VALU issue   ·   outlined = load in flight</text>
+          </svg>
+        </figure>
+        <p>The scheduler hides a stalled load by issuing from another resident wave. But what you actually need is <strong>enough loads in flight</strong>, and a wave with four independent loads covers as much latency as four waves with one each — while keeping 4× the registers for accumulators and ILP. This is Volkov's result, and it is why hand-tuned GEMM kernels deliberately run at low occupancy.</p>
+        <p>Chasing the occupancy number is how you end up with a kernel that has plenty of waves and nothing for them to do.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ HAZARDS ============ -->
+<section id="hazards">
+  <div class="wrap">
+    <div class="sechead reveal">
+      <div>
+        <div class="eyebrow">Part three</div>
+        <h2>Four ways a correct kernel runs slowly</h2>
+      </div>
+      <p class="lede">Each of these is invisible in the source, visible in the ISA or a counter, and fixable without changing what the kernel computes.</p>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag hazard">Hazard</span>
+        <div class="what"><b>Symptom</b>VALU busy, throughput halved</div>
+        <div class="what"><b>Counter</b>lane utilisation / active lanes</div>
+      </div>
+      <div class="body">
+        <h3>Divergence — both sides pay</h3>
+        <figure>
+          <svg viewBox="0 0 720 180" role="img" aria-label="Divergent branch executes the then-side with half the lanes masked off, then the else-side with the complementary mask, so cost is additive">
+            <text x="16" y="20" class="svg-title">if (tid &amp; 1) { A } else { B }</text>
+            <text x="16" y="46" class="svg-label hi">pass 1 — EXEC = 0xAAAAAAAA</text>
+            <g id="div1"></g>
+            <text x="16" y="106" class="svg-label hi">pass 2 — EXEC = 0x55555555</text>
+            <g id="div2"></g>
+            <text x="16" y="168" class="svg-small">filled = lane retires a result   ·   hollow = lane executes and discards</text>
+          </svg>
+        </figure>
+        <p>Divergent control flow is implemented by <strong>masking, not branching</strong>. Both sides execute with complementary EXEC masks and the cost is additive — a two-way branch inside a wave costs the sum, not the max.</p>
+        <p>The exception is a <strong>wave-uniform</strong> condition: the compiler can then emit a real scalar branch and skip the untaken side entirely. Restructuring so that divergence happens <em>between</em> waves rather than within one turns an additive cost back into a maximum.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag hazard">Hazard</span>
+        <div class="what"><b>Symptom</b>LDS-heavy kernel, low LDS bandwidth</div>
+        <div class="what"><b>Fix</b>pad the stride, or XOR-swizzle</div>
+      </div>
+      <div class="body">
+        <h3>Bank conflicts — 32 banks, one address each</h3>
+        <figure>
+          <svg viewBox="0 0 720 250" role="img" aria-label="A column access with stride 32 hits one bank from every lane and serialises; padding the row stride to 33 spreads the same access across all banks">
+            <text x="16" y="20" class="svg-title">float tile[32][32] — reading a column</text>
+            <g id="bankA"></g>
+            <text x="16" y="118" class="svg-label" fill="#FF6B57">every lane lands in bank 0 → 32-way conflict, access serialises</text>
+
+            <text x="16" y="156" class="svg-title">float tile[32][33] — one word of padding</text>
+            <g id="bankB"></g>
+            <text x="16" y="244" class="svg-label" fill="#57C6E0">stride 33 mod 32 = 1 → conflict-free, one cycle</text>
+          </svg>
+          <figcaption>Each column = one bank. Height = requests queued against it.</figcaption>
+        </figure>
+        <p>LDS is 32 banks wide, 4 bytes each. If lanes in a wave touch different addresses in the same bank the access serialises — worst case 32×. Broadcast of the <em>same</em> address is free, so it is specifically distinct-address collisions that hurt.</p>
+        <p>Padding costs a little capacity, which may cost you occupancy. XOR swizzling avoids the capacity hit at the price of index arithmetic — worth it when LDS is your binding limiter.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag hazard">Hazard</span>
+        <div class="what"><b>Symptom</b>fetch size ≫ bytes used</div>
+        <div class="what"><b>Counter</b>FETCH_SIZE vs useful bytes</div>
+      </div>
+      <div class="body">
+        <h3>Uncoalesced access — paying for cache lines you discard</h3>
+        <figure>
+          <svg viewBox="0 0 720 190" role="img" aria-label="Contiguous access by 32 lanes fills whole cache lines; strided access touches one element per line and wastes most of each fetch">
+            <text x="16" y="20" class="svg-title">contiguous — lane i reads element i</text>
+            <g id="coalA"></g>
+            <text x="470" y="52" class="svg-label">2 lines fetched<tspan x="470" dy="14" fill="#57C6E0">100% used</tspan></text>
+
+            <text x="16" y="110" class="svg-title">strided — lane i reads element i × 16</text>
+            <g id="coalB"></g>
+            <text x="470" y="142" class="svg-label">32 lines fetched<tspan x="470" dy="14" fill="#FF6B57">~6% used</tspan></text>
+          </svg>
+        </figure>
+        <p>The memory system moves whole cache lines. A wave whose lanes read consecutive addresses turns 32 requests into a couple of line fetches; a strided or pointer-chasing pattern fetches a line per lane and throws most of it away. On a bandwidth-bound kernel this is a direct multiplier on runtime.</p>
+        <p>Fixes are layout fixes: prefer structure-of-arrays, transpose through LDS instead of through global memory, and make the fastest-varying index the one that maps to the lane.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag hazard">Hazard</span>
+        <div class="what"><b>Symptom</b>scratch traffic, non-zero spill count</div>
+        <div class="what"><b>Counter</b>ScratchSize &gt; 0</div>
+      </div>
+      <div class="body">
+        <h3>Spilling — the register file overflows into DRAM</h3>
+        <p>When live values exceed the VGPR ceiling the compiler stores them to <strong>scratch</strong>, which is backed by global memory. A spill in an inner loop converts a register read into a memory round trip, and it will not appear anywhere in your source.</p>
+        <p>Root causes are predictable: aggressive unrolling, accumulator tiles sized past the budget, long-lived address values the compiler cannot rematerialise, and inlined call trees. Cutting the tile, shortening live ranges, or moving a cold value into LDS all work. Occasionally a couple of spills of a genuinely cold value is the right trade — check the counter rather than assuming.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ TECHNIQUES ============ -->
+<section id="techniques">
+  <div class="wrap">
+    <div class="sechead reveal">
+      <div>
+        <div class="eyebrow">Part four</div>
+        <h2>What you actually turn</h2>
+      </div>
+      <p class="lede">Every technique here spends one resource to buy another. There is no free move — only trades that happen to pay off for your access pattern.</p>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag technique">Technique</span>
+        <div class="what"><b>Spends</b>LDS + registers</div>
+        <div class="what"><b>Buys</b>reuse — fewer global loads</div>
+      </div>
+      <div class="body">
+        <h3>Tiling and register blocking</h3>
+        <figure>
+          <svg viewBox="0 0 720 210" role="img" aria-label="Data flows from global memory into an LDS tile, then into a per-lane register block, with reuse increasing at each level">
+            <g>
+              <rect x="16" y="40" width="180" height="60" fill="#15242B" stroke="#57C6E0"/>
+              <text x="28" y="62" class="svg-label hi">global / HBM</text>
+              <text x="28" y="80" class="svg-small">latency ~hundreds of cycles</text>
+
+              <path d="M204 70 L252 70" stroke="#57C6E0" stroke-width="1.4" marker-end="url(#ar)"/>
+              <text x="206" y="60" class="svg-small">buffer_load</text>
+
+              <rect x="260" y="40" width="180" height="60" fill="#2A1926" stroke="#E06FA8"/>
+              <text x="272" y="62" class="svg-label hi">LDS tile</text>
+              <text x="272" y="80" class="svg-small">shared by the workgroup</text>
+
+              <path d="M448 70 L496 70" stroke="#E06FA8" stroke-width="1.4" marker-end="url(#ar2)"/>
+              <text x="450" y="60" class="svg-small">ds_read</text>
+
+              <rect x="504" y="40" width="180" height="60" fill="#2B2213" stroke="#F2A33C"/>
+              <text x="516" y="62" class="svg-label hi">register block</text>
+              <text x="516" y="80" class="svg-small">private to the lane</text>
+            </g>
+            <text x="16" y="140" class="svg-label">Each element loaded once from global is read TILE times from LDS,</text>
+            <text x="16" y="158" class="svg-label">and each register-resident value feeds MxN accumulator updates.</text>
+            <text x="16" y="184" class="svg-small">Bigger tile → less global traffic → fewer workgroups resident. The whole tuning space is this one line.</text>
+            <defs>
+              <marker id="ar" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 z" fill="#57C6E0"/></marker>
+              <marker id="ar2" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7 z" fill="#E06FA8"/></marker>
+            </defs>
+          </svg>
+        </figure>
+        <p>Tiling amortises global traffic across a workgroup; register blocking amortises LDS traffic across the instructions of one lane. They stack, and together they are what separates a naive GEMM from a library one — at the cost of exactly the two resources that set occupancy.</p>
+      </div>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag technique">Technique</span>
+        <div class="what"><b>Spends</b>compile-time control</div>
+        <div class="what"><b>Buys</b>a correct register budget</div>
+      </div>
+      <div class="body">
+        <h3>Telling the compiler what you meant</h3>
+        <ul>
+          <li><code>__launch_bounds__</code> / <code>__attribute__((amdgpu_flat_work_group_size(min,max)))</code> — declare your block size so the register allocator budgets against the right wave count instead of guessing.</li>
+          <li><code>amdgpu-waves-per-eu</code> — demand a minimum occupancy. The compiler will spill to hit it, so always measure after.</li>
+          <li><code>#pragma unroll N</code> — more ILP and fewer loop overheads, paid for in live registers. Unrolling is the most common cause of a spill that appeared "out of nowhere".</li>
+          <li><code>readfirstlane</code> and uniform-friendly index math — pushes work onto the free scalar unit.</li>
+          <li>wave64 — fewer waves, less per-wave overhead, coarser divergence granularity. Worth trying on memory-bound kernels; usually not on divergent ones.</li>
+        </ul>
+        <p>Read the generated ISA rather than trusting any of this: <code>--save-temps</code>, or <code>llvm-objdump</code> over the code object. A hot loop where address arithmetic ended up in <code>v_</code> instructions instead of <code>s_</code> is a common and cheap win.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ ROOFLINE ============ -->
+<section id="roofline">
+  <div class="wrap">
+    <div class="sechead reveal">
+      <div>
+        <div class="eyebrow">Part five</div>
+        <h2>Know which wall you are hitting</h2>
+      </div>
+      <p class="lede">Arithmetic intensity — flops per byte moved — decides which half of the roofline you live on, and therefore which of the techniques above can possibly help you.</p>
+    </div>
+
+    <div class="plate reveal">
+      <div class="rail">
+        <span class="tag limiter">Diagnosis</span>
+        <div class="what"><b>Left of the ridge</b>bandwidth-bound</div>
+        <div class="what"><b>Right of the ridge</b>compute-bound</div>
+      </div>
+      <div class="body">
+        <figure>
+          <svg viewBox="0 0 720 330" role="img" aria-label="Roofline chart with a bandwidth-limited slope, a compute-limited ceiling, and two workloads marked: decode GEMV on the slope and prefill GEMM near the ceiling">
+            <!-- axes -->
+            <line x1="70" y1="270" x2="690" y2="270" stroke="#3A4657"/>
+            <line x1="70" y1="30" x2="70" y2="270" stroke="#3A4657"/>
+            <text x="70" y="300" class="svg-label">arithmetic intensity → (flop / byte, log)</text>
+            <text x="16" y="24" class="svg-label">attainable flop/s</text>
+
+            <!-- roof -->
+            <path d="M70 250 L360 70" stroke="#57C6E0" stroke-width="2" fill="none"/>
+            <path d="M360 70 L690 70" stroke="#F2A33C" stroke-width="2" fill="none"/>
+            <line x1="360" y1="70" x2="360" y2="270" stroke="#3A4657" stroke-dasharray="3 4"/>
+            <text x="366" y="264" class="svg-small">ridge point = peak flops ÷ peak bandwidth</text>
+
+            <text x="96" y="150" class="svg-label" fill="#57C6E0" transform="rotate(-32 96 150)">slope = memory bandwidth</text>
+            <text x="480" y="58" class="svg-label" fill="#F2A33C">ceiling = peak VALU throughput</text>
+
+            <!-- decode point -->
+            <circle cx="132" cy="212" r="5" fill="#FF6B57"/>
+            <text x="146" y="200" class="svg-label hi">decode — GEMV</text>
+            <text x="146" y="216" class="svg-small">AI ≈ 1–2 · every weight read once</text>
+            <text x="146" y="230" class="svg-small">tiling buys nothing here</text>
+
+            <!-- prefill point -->
+            <circle cx="470" cy="86" r="5" fill="#F2A33C"/>
+            <text x="484" y="98" class="svg-label hi">prefill — GEMM</text>
+            <text x="484" y="114" class="svg-small">AI ≈ 100+ · reuse dominates</text>
+            <text x="484" y="128" class="svg-small">tiles and ILP pay off</text>
+
+            <text x="70" y="322" class="svg-small">Schematic — plot your own kernel by dividing measured flops by measured FETCH_SIZE.</text>
+          </svg>
+        </figure>
+        <p>For <strong>prefill</strong> and any dense GEMM, you are near the ceiling: spend the on-chip budget on tiles and register blocking, accept four to eight waves per SIMD, and optimise for ILP and dual-issue.</p>
+        <p>For <strong>decode</strong>, the matrix–vector shape reads every weight exactly once. There is no reuse to capture, so LDS tiling is dead weight — favour coalescing, enough waves to saturate the memory pipe, and quantisation or KV-cache layout changes that reduce bytes moved. On a unified-memory part like Strix Halo the ceiling is the LPDDR5X bus at roughly 256 GB/s, so decode tuning is about approaching the roofline, not moving it.</p>
+        <p>The practical rule: <strong>identify the wall before you optimise</strong>. Most wasted tuning effort is a compute-side technique applied to a bandwidth-side problem.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ GLOSSARY ============ -->
+<section id="glossary">
+  <div class="wrap">
+    <div class="sechead reveal">
+      <div>
+        <div class="eyebrow">Part six</div>
+        <h2>Same silicon, different vocabulary</h2>
+      </div>
+      <p class="lede">Vendor terminology diverges more than the hardware does. The one real asymmetry is the scalar unit.</p>
+    </div>
+
+    <div class="tablewrap reveal">
+      <table>
+        <thead><tr><th>AMD (RDNA)</th><th>NVIDIA</th><th>What it is</th></tr></thead>
+        <tbody>
+          <tr><td class="m">SIMD32</td><td class="m">SM sub-partition (4 per SM)</td><td class="n">The unit that issues one instruction across 32 lanes</td></tr>
+          <tr><td class="m">wave32 / wavefront</td><td class="m">warp</td><td class="n">32 work-items scheduled as one</td></tr>
+          <tr><td class="m">WGP / CU</td><td class="m">SM</td><td class="n">The block that owns the scratchpad and wave slots</td></tr>
+          <tr><td class="m">VGPR</td><td class="m">register (255 max/thread)</td><td class="n">Per-lane storage; the usual occupancy limiter</td></tr>
+          <tr><td class="m">SGPR + scalar ALU</td><td class="m">uniform registers, Turing+</td><td class="n">Wave-uniform values on a parallel datapath</td></tr>
+          <tr><td class="m">LDS</td><td class="m">shared memory</td><td class="n">Software-managed on-chip scratchpad, banked 32-wide</td></tr>
+          <tr><td class="m">EXEC mask</td><td class="m">active mask</td><td class="n">Per-lane predication; how divergence is implemented</td></tr>
+          <tr><td class="m">scratch</td><td class="m">local memory</td><td class="n">Where spilled registers land — DRAM-backed</td></tr>
+          <tr><td class="m">VOPD dual-issue</td><td class="m">dual-issue FP32 (Ampere+)</td><td class="n">Paired independent ops, ILP-dependent, rarely a full 2×</td></tr>
+          <tr><td class="m">Matrix cores (CDNA)</td><td class="m">Tensor cores</td><td class="n">Fixed-function MMA units with their own data layouts</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="hero-note" style="margin-top:16px">NVIDIA's uniform datapath is narrow and compiler-driven with little exposed control. AMD's scalar unit is a first-class ISA citizen you can deliberately target — which is why reading the ISA dump pays off more on the AMD side.</p>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="eyebrow">Instrumentation</div>
+    <h2 style="margin-top:8px">Measure, then argue</h2>
+    <div class="tools">
+      <div class="tool">
+        <h3>-Rpass-analysis=kernel-resource-usage</h3>
+        <p>VGPR, SGPR, LDS, scratch and implied occupancy, straight from the compiler. Check this before touching anything.</p>
+      </div>
+      <div class="tool">
+        <h3>rocprof / rocprofv3</h3>
+        <p>Hardware counters — fetch size, LDS bank conflicts, VALU utilisation, wave occupancy over time.</p>
+      </div>
+      <div class="tool">
+        <h3>llvm-objdump --disassemble</h3>
+        <p>The generated ISA. Count <code>s_</code> versus <code>v_</code> in the hot loop and look for scratch traffic.</p>
+      </div>
+      <div class="tool">
+        <h3>rocminfo / hipDeviceProp</h3>
+        <p>Actual budgets for your target. The numbers on this page are gfx11-shaped defaults, not your device's truth.</p>
+      </div>
+    </div>
+    <p class="colophon">
+      Figures are schematic. Register-file size, wave-slot count and LDS capacity vary by generation and by die within a generation —<br>
+      verify against the ISA guide for your specific gfx target before budgeting against them.
+    </p>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* ---------- hero: SIMD issue animation ---------- */
+  var grid = document.getElementById('lane-grid');
+  var lanes = [];
+  for (var i=0;i<32;i++){
+    var d = document.createElement('div');
+    d.className = 'lane';
+    grid.appendChild(d);
+    lanes.push(d);
+  }
+  var program = [
+    {i:'v_fma_f32 v8, v2, v3, v8',  m:0xFFFFFFFF},
+    {i:'ds_read_b128 v[4:7], v1',   m:0xFFFFFFFF},
+    {i:'v_cmp_lt_u32 vcc, v0, s4',  m:0xFFFFFFFF},
+    {i:'s_and_saveexec_b32 s6, vcc',m:0x0000FFFF},
+    {i:'v_mul_f32 v9, v9, v10',     m:0x0000FFFF},
+    {i:'s_xor_b32 exec, exec, s6',  m:0xFFFF0000},
+    {i:'v_sub_f32 v9, v9, v11',     m:0xFFFF0000},
+    {i:'s_mov_b32 exec, -1',        m:0xFFFFFFFF},
+    {i:'global_store_dwordx4 v1, v[4:7]', m:0xFFFFFFFF}
+  ];
+  var step = 0;
+  var instrEl = document.getElementById('hero-instr');
+  var execEl  = document.getElementById('hero-exec');
+  var actEl   = document.getElementById('hero-active');
+
+  function paint(){
+    var s = program[step % program.length];
+    var mask = s.m >>> 0;
+    var active = 0;
+    for (var i=0;i<32;i++){
+      var on = (mask >>> i) & 1;
+      if (on) active++;
+      lanes[i].className = 'lane ' + (on ? 'on' : 'off');
+    }
+    instrEl.textContent = s.i;
+    execEl.textContent = '0x' + mask.toString(16).toUpperCase().padStart(8,'0');
+    actEl.textContent = active + '/32 lanes active';
+    step++;
+  }
+  paint();
+  if (!reduce) setInterval(paint, 1400);
+
+  /* ---------- svg helpers ---------- */
+  var NS = 'http://www.w3.org/2000/svg';
+  function rect(parent, x, y, w, h, fill, stroke){
+    var r = document.createElementNS(NS,'rect');
+    r.setAttribute('x',x); r.setAttribute('y',y);
+    r.setAttribute('width',w); r.setAttribute('height',h);
+    r.setAttribute('fill',fill);
+    if (stroke){ r.setAttribute('stroke',stroke); }
+    parent.appendChild(r);
+    return r;
+  }
+
+  /* divergence: 32 lanes, alternating masks */
+  function lanesRow(id, y, predicate){
+    var g = document.getElementById(id);
+    if (!g) return;
+    for (var i=0;i<32;i++){
+      var on = predicate(i);
+      rect(g, 16 + i*21.5, y, 18, 26, on ? '#F2A33C' : '#151B24', on ? '#F2A33C' : '#2A3441');
+    }
+  }
+  lanesRow('div1', 56, function(i){ return i % 2 === 1; });
+  lanesRow('div2', 116, function(i){ return i % 2 === 0; });
+
+  /* bank conflict columns */
+  function banks(id, y, depthFn){
+    var g = document.getElementById(id);
+    if (!g) return;
+    for (var b=0;b<32;b++){
+      var d = depthFn(b);
+      for (var k=0;k<Math.min(d,6);k++){
+        rect(g, 16 + b*21.5, y - k*11, 18, 9, k===0 ? '#E06FA8' : '#7A2E52', '#0B0E14');
+      }
+      if (d === 0) rect(g, 16 + b*21.5, y, 18, 9, '#1B222D', '#262F3C');
+    }
+  }
+  banks('bankA', 100, function(b){ return b === 0 ? 6 : 0; });
+  banks('bankB', 232, function(b){ return 1; });
+
+  /* coalescing: cache lines */
+  function cacheLines(id, y, usedFn){
+    var g = document.getElementById(id);
+    if (!g) return;
+    for (var l=0;l<8;l++){
+      rect(g, 16 + l*54, y, 50, 26, '#161C26', '#2A3441');
+      for (var e=0;e<4;e++){
+        if (usedFn(l,e)) rect(g, 18 + l*54 + e*12, y+2, 10, 22, '#57C6E0');
+      }
+    }
+  }
+  cacheLines('coalA', 32, function(){ return true; });
+  cacheLines('coalB', 122, function(l,e){ return e === 0; });
+
+  /* ---------- occupancy calculator ---------- */
+  var VGPR_BUDGET   = 1536;  /* per SIMD32, wave32, gfx11-shaped */
+  var VGPR_GRAN     = 8;
+  var WAVE_SLOTS    = 16;    /* per SIMD */
+  var LDS_PER_WGP   = 128;   /* KB */
+  var WG_SLOTS_WGP  = 16;
+  var SIMDS_PER_WGP = 4;
+
+  var sV = document.getElementById('s-vgpr');
+  var sL = document.getElementById('s-lds');
+  var sW = document.getElementById('s-wg');
+  var cols = document.getElementById('simd-cols');
+
+  var slotEls = [];
+  for (var c=0;c<SIMDS_PER_WGP;c++){
+    var col = document.createElement('div');
+    col.className = 'simd-col';
+    var colSlots = [];
+    for (var s=0;s<WAVE_SLOTS;s++){
+      var cell = document.createElement('div');
+      cell.className = 'wslot';
+      col.appendChild(cell);
+      colSlots.push(cell);
+    }
+    cols.appendChild(col);
+    slotEls.push(colSlots);
+  }
+
+  function setRow(id, waves, binding){
+    var row = document.getElementById(id);
+    var shown = Math.min(waves, WAVE_SLOTS);
+    row.querySelector('.bar i').style.width = (shown / WAVE_SLOTS * 100) + '%';
+    row.querySelector('.lval').textContent = waves >= 99 ? '—' : shown;
+    row.classList.toggle('binding', binding);
+  }
+
+  function update(){
+    var vgpr = +sV.value;
+    var lds  = +sL.value;
+    var wg   = +sW.value;
+
+    document.getElementById('v-vgpr').textContent = vgpr;
+    document.getElementById('v-lds').textContent  = lds + ' KB';
+    document.getElementById('v-wg').textContent   = wg;
+
+    var alloc     = Math.ceil(vgpr / VGPR_GRAN) * VGPR_GRAN;
+    var byVGPR    = Math.floor(VGPR_BUDGET / alloc);
+    var wavesPerWG= wg / 32;
+
+    var wgByLDS   = lds > 0 ? Math.floor(LDS_PER_WGP / lds) : Infinity;
+    var byLDS     = wgByLDS === Infinity ? 99 : Math.floor(wgByLDS * wavesPerWG / SIMDS_PER_WGP);
+    var byWGSlots = Math.floor(WG_SLOTS_WGP * wavesPerWG / SIMDS_PER_WGP);
+    var byHW      = WAVE_SLOTS;
+
+    var occ = Math.max(0, Math.min(byVGPR, byLDS, byWGSlots, byHW));
+
+    setRow('lim-vgpr', byVGPR,    byVGPR    === occ);
+    setRow('lim-lds',  byLDS,     byLDS     === occ);
+    setRow('lim-wg',   byWGSlots, byWGSlots === occ);
+    setRow('lim-hw',   byHW,      byHW      === occ);
+
+    document.getElementById('occ-val').textContent = occ;
+    for (var c=0;c<SIMDS_PER_WGP;c++){
+      for (var s=0;s<WAVE_SLOTS;s++){
+        slotEls[c][s].classList.toggle('filled', s < occ);
+      }
+    }
+
+    var names = [];
+    if (byVGPR    === occ) names.push('the VGPR file');
+    if (byLDS     === occ) names.push('LDS capacity');
+    if (byWGSlots === occ) names.push('workgroup slots');
+    if (byHW      === occ && names.length === 0) names.push('the hardware wave-slot cap');
+
+    var v = document.getElementById('verdict');
+    var msg = 'Bound by <b>' + names.join(' and ') + '</b>. ';
+
+    if (byHW === occ && names[0] === 'the hardware wave-slot cap'){
+      msg += 'Fully occupied — spend the slack on bigger tiles or more registers per wave and re-measure.';
+    } else if (names[0] === 'the VGPR file'){
+      msg += 'Dropping to ' + (Math.ceil((VGPR_BUDGET/(occ+1))/VGPR_GRAN)*VGPR_GRAN) +
+             ' VGPRs would buy one more wave. Cutting LDS or workgroup size will not help.';
+    } else if (names[0] === 'LDS capacity'){
+      msg += 'Registers are not the constraint — shrink the tile or drop the padding before touching the register budget.';
+    } else {
+      msg += 'Larger workgroups would raise waves per SIMD without costing anything else.';
+    }
+
+    v.classList.toggle('spill', vgpr >= 240);
+    if (vgpr >= 240){
+      msg += ' <b>At 240+ VGPRs you are one live value away from spilling to scratch.</b>';
+    }
+    v.innerHTML = msg;
+  }
+
+  [sV,sL,sW].forEach(function(el){ el.addEventListener('input', update); });
+  update();
+
+  /* ---------- scroll reveal ---------- */
+  if ('IntersectionObserver' in window && !reduce){
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        if (e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); }
+      });
+    }, {rootMargin:'0px 0px -8% 0px'});
+    document.querySelectorAll('.reveal').forEach(function(el){ io.observe(el); });
+  } else {
+    document.querySelectorAll('.reveal').forEach(function(el){ el.classList.add('in'); });
+  }
+})();
+</script>
+</body>
+</html>
